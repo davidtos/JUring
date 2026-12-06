@@ -1324,7 +1324,7 @@ final class IoUringDispatcher implements AutoCloseable {
         var iovecStructure = libCDispatcher.allocateIovec(arena, bufferSize, nrIovecs);
         int ret = registerBuffers(iovecStructure.iovecArray(), nrIovecs);
         if (ret < 0) {
-            throw new RuntimeException("Failed to register buffers: " + libCDispatcher.strerror(-ret));
+            throw registrationFailure(-ret, (long) bufferSize * nrIovecs, nrIovecs);
         }
         setRegisteredBuffers(iovecStructure.buffers());
         return iovecStructure;
@@ -1333,9 +1333,50 @@ final class IoUringDispatcher implements AutoCloseable {
     void registerExistingIovecStructure(LibCDispatcher.IovecStructure iovecStructure, int nrIovecs) {
         int ret = registerBuffers(iovecStructure.iovecArray(), nrIovecs);
         if (ret < 0) {
-            throw new RuntimeException("Failed to register buffers: " + libCDispatcher.strerror(-ret));
+            throw registrationFailure(-ret, -1L, nrIovecs);
         }
         setRegisteredBuffers(iovecStructure.buffers());
+    }
+
+    /**
+     * Builds an actionable failure for {@code io_uring_register(IORING_REGISTER_BUFFERS)}.
+     * Registered buffers are accounted against {@code RLIMIT_MEMLOCK}; a bare
+     * "Cannot allocate memory" sends users looking in the wrong place, so include the
+     * requested bytes, the process limit, and the remedy.
+     */
+    private RuntimeException registrationFailure(int errno, long requestedBytes, int nrIovecs) {
+        StringBuilder message = new StringBuilder("Failed to register ")
+                .append(nrIovecs).append(" buffer(s): ").append(libCDispatcher.strerror(errno));
+        if (requestedBytes >= 0L) {
+            message.append(" [").append(formatBytes(requestedBytes)).append(" requested]");
+        }
+        long[] memlock = LibCDispatcher.memlockLimit();
+        if (memlock != null) {
+            message.append("; RLIMIT_MEMLOCK soft=").append(formatBytes(memlock[0]))
+                    .append(", hard=").append(formatBytes(memlock[1]));
+        }
+        if (errno == LibCDispatcher.ENOMEM) {
+            message.append(". Registered buffers are memlock-accounted: raise the limit ")
+                    .append("(systemd LimitMEMLOCK=64M, or `ulimit -l 65536` in KiB), ")
+                    .append("register fewer/smaller buffers, or use unregistered buffers.");
+        }
+        return new RuntimeException(message.toString());
+    }
+
+    private static String formatBytes(long bytes) {
+        if (bytes == Long.MAX_VALUE) {
+            return "unlimited";
+        }
+        if (bytes >= 1L << 30) {
+            return String.format(java.util.Locale.ROOT, "%.1f GiB", bytes / (double) (1L << 30));
+        }
+        if (bytes >= 1L << 20) {
+            return String.format(java.util.Locale.ROOT, "%.1f MiB", bytes / (double) (1L << 20));
+        }
+        if (bytes >= 1L << 10) {
+            return String.format(java.util.Locale.ROOT, "%.1f KiB", bytes / (double) (1L << 10));
+        }
+        return bytes + " B";
     }
 
     MemorySegment[] registerBuffers(int bufferSize, int nrIovecs) {

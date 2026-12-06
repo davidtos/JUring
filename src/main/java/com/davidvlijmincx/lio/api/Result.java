@@ -113,6 +113,42 @@ public class Result implements AutoCloseable {
     }
 
     /**
+     * Tests whether the operation failed.
+     *
+     * @return {@code true} when {@link #result()} is negative ({@code -errno})
+     */
+    public boolean isError() {
+        return result < 0;
+    }
+
+    /**
+     * Returns the number of bytes a successful read or write transferred.
+     *
+     * <p>For a failed operation this is {@code 0}. For operations without a byte payload
+     * (for example {@code OPEN} or {@code STATX}) the raw result is not a byte count and
+     * this method should not be used.</p>
+     *
+     * @return the transferred byte count, or {@code 0}
+     */
+    public long bytesTransferred() {
+        return Math.max(result, 0L);
+    }
+
+    /**
+     * Tests whether a successful read or write transferred fewer bytes than requested.
+     *
+     * <p>A short transfer can happen at end of file or when the kernel splits a request.
+     * It is only meaningful for read and write operations; do not call it for {@code OPEN},
+     * {@code STATX}, or other non-payload operations.</p>
+     *
+     * @param requestedBytes the byte count passed when the operation was prepared
+     * @return {@code true} when the operation succeeded with fewer than {@code requestedBytes}
+     */
+    public boolean isShortTransfer(int requestedBytes) {
+        return result >= 0 && result < requestedBytes;
+    }
+
+    /**
      * Returns the raw io_uring completion flags, for example {@code IORING_CQE_F_BUFFER} for
      * a read that selected a provided buffer.
      *

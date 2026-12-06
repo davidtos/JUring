@@ -563,12 +563,23 @@ public class JUring implements AutoCloseable {
      * <p>The buffer must have been registered with {@link #registerBuffers(int, int)}; the
      * completion reports the buffer index in {@link Result#bufferIdx()}.
      *
+     * <p><b>Fast path.</b> The request is issued inline only when the file is opened with
+     * {@code O_DIRECT} and {@code offset}/{@code readSize} are aligned to the logical block
+     * size. Otherwise the kernel can queue it to an io-wq worker: a buffered fd on a page
+     * cache miss, a sparse or compressed extent (for example btrfs {@code compress=zstd}),
+     * or a filesystem that forces io-wq all take that path. The completion still arrives
+     * normally, at worker latency. Measure with
+     * {@code perf stat -e io_uring:io_uring_queue_async_work}; a zero-filled probe is not a
+     * valid fast-path test because it forces the fallback.</p>
+     *
      * @param fd          file to read
      * @param readSize    maximum number of bytes to read
      * @param offset      file offset in bytes
      * @param bufferIndex index of the registered destination buffer
      * @return the operation handle ({@code user_data})
      * @throws IllegalArgumentException when the index or size is out of range
+     * @throws IllegalStateException    when the ring is closed, not owned by this thread,
+     *                                  or its submission queue is full
      */
     public long prepareReadFixed(FileDescriptor fd, int readSize, long offset, int bufferIndex) {
         return prepareReadFixedInternal(fd.getFd(), readSize, offset, bufferIndex, (byte) 0, false);
@@ -596,6 +607,9 @@ public class JUring implements AutoCloseable {
      * @param offset      file offset in bytes
      * @param bufferIndex index of the registered destination buffer
      * @return the operation handle ({@code user_data})
+     * @throws IllegalArgumentException when the index or size is out of range
+     * @throws IllegalStateException    when the ring is closed, not owned by this thread,
+     *                                  or its submission queue is full
      */
     public long prepareReadFixed(int indexFD, int readSize, long offset, int bufferIndex) {
         return prepareReadFixedInternal(indexFD, readSize, offset, bufferIndex, (byte) 0, true);

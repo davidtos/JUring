@@ -67,6 +67,12 @@ final class LibCDispatcher {
      */
     static final MethodHandle MH_POSIX_FADVISE;
 
+    /** Linux {@code RLIMIT_MEMLOCK} resource id for {@code getrlimit(2)}. */
+    static final int RLIMIT_MEMLOCK = 8;
+    /** Linux {@code ENOMEM}. */
+    static final int ENOMEM = 12;
+    static final MethodHandle MH_GETRLIMIT;
+
     static {
         SymbolLookup lookup = linker.defaultLookup();
 
@@ -199,6 +205,39 @@ final class LibCDispatcher {
                 .map(sym -> linker.downcallHandle(sym,
                         FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_INT)))
                 .orElse(null);
+
+        MH_GETRLIMIT = lookup.find("getrlimit")
+                .map(sym -> linker.downcallHandle(sym,
+                        FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS)))
+                .orElse(null);
+    }
+
+    /**
+     * Returns the process's {@code RLIMIT_MEMLOCK} as {@code {soft, hard}} in bytes, or
+     * {@code null} when {@code getrlimit(2)} is unavailable. {@link Long#MAX_VALUE} represents
+     * {@code RLIM_INFINITY}.
+     */
+    static long[] memlockLimit() {
+        MethodHandle handle = MH_GETRLIMIT;
+        if (handle == null) {
+            return null;
+        }
+        try (Arena arena = Arena.ofConfined()) {
+            // struct rlimit { rlim_t rlim_cur; rlim_t rlim_max; } on 64-bit Linux.
+            MemorySegment rlimit = arena.allocate(2L * Long.BYTES, Long.BYTES);
+            int rc = (int) handle.invokeExact(RLIMIT_MEMLOCK, rlimit);
+            if (rc != 0) {
+                return null;
+            }
+            return new long[]{unlimited(rlimit.get(JAVA_LONG, 0L)),
+                    unlimited(rlimit.get(JAVA_LONG, Long.BYTES))};
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    private static long unlimited(long value) {
+        return value < 0L ? Long.MAX_VALUE : value;
     }
 
     /**
