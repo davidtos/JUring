@@ -206,14 +206,44 @@ throughput `FileChannel` needed roughly 250 carriers for. The JMH caveats are in
 The harness and analyzers are under [`bench/`](bench/README.md); the raw per-repetition
 JSON is produced there, and every harness table is rebuilt from it.
 
+## Fast path and io-wq fallback
+
+A submitted request is normally issued inline by `io_uring_enter`. The kernel can instead
+queue the same request to an io-wq worker when the inline issue would block. The completion
+still arrives normally, but the request pays a worker round trip — and on some filesystems
+*every* read takes that path. Common causes:
+
+- a buffered fd (no `O_DIRECT`) whose page is not in the page cache;
+- sparse or compressed extents — btrfs with `compress=zstd` is the classic case;
+- a filesystem that cannot issue the read without sleeping.
+
+Measure it rather than guess:
+
+```sh
+perf stat -e io_uring:io_uring_queue_async_work -- <your command>
+
+# Attribute a sample: opcode and kernel call path.
+sudo perf record -g -e io_uring:io_uring_queue_async_work -- <your command>
+sudo perf script | head
+```
+
+On a clean `O_DIRECT`/nocow path a small non-zero rate is normal (roughly one punt per few
+thousand reads); a rate near one per read means the fast path is not being used. A
+zero-filled or sparse probe is not a valid test — it forces the fallback and can fake a
+queue-depth win. `IOSQE_ASYNC` is not involved unless you set it; the fallback is the
+kernel's decision, not the library's.
+
 ## Limitations
 
 - **Linux only.** The fast path targets kernel 6.1+.
 - **`io_uring` must be available.** Some container seccomp profiles and
   `kernel.io_uring_disabled` settings block it.
-- **Registered buffers need `RLIMIT_MEMLOCK` headroom.** Without it, the
-  registered-buffer path is unavailable; the benchmark harness falls back to
-  unregistered arena buffers.
+- **Registered buffers need `RLIMIT_MEMLOCK` headroom.** Every registered buffer is pinned
+  and accounted against the process limit: `bufferSize * bufferCount` bytes. Registration
+  fails with `ENOMEM` when that total exceeds the limit; the failure message reports the
+  requested bytes and the current soft/hard limit. Raise it with `LimitMEMLOCK=64M`
+  (systemd) or `ulimit -l 65536` (KiB), or register fewer/smaller buffers. Without the
+  registered path the benchmark harness falls back to unregistered arena buffers.
 - **Not a drop-in `FileChannel` replacement.** You opt into JUring's API; existing
   `FileChannel` code keeps its current behavior.
 - **No write ranking.** On the test drive all three engines converge at the same
